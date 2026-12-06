@@ -29,7 +29,12 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.transformer.*
+import androidx.media3.transformer.Composition as ExportComposition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -121,8 +126,8 @@ class MainActivity : ComponentActivity() {
             val effects = if (ar == null) Effects(emptyList(), emptyList()) else Effects(emptyList(), listOf(Presentation.createForAspectRatio(ar, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)))
             val edited = EditedMediaItem.Builder(selectedItem()).setRemoveAudio(muted).setEffects(effects).build()
             transformer = Transformer.Builder(this).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) { transformer = null; publish(file) }
-                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) { transformer = null; file.delete(); temp = null; busy = false; message = "Export failed: ${exportException.message ?: "Unsupported media"}" }
+                override fun onCompleted(composition: ExportComposition, exportResult: ExportResult) { transformer = null; publish(file) }
+                override fun onError(composition: ExportComposition, exportResult: ExportResult, exportException: ExportException) { transformer = null; file.delete(); temp = null; busy = false; message = "Export failed: ${exportException.message ?: "Unsupported media"}" }
             }).build()
             transformer!!.start(edited, file.absolutePath)
         } catch (e: Exception) { transformer?.cancel(); transformer = null; file.delete(); temp = null; busy = false; message = "Export could not start: ${e.message}" }
