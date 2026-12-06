@@ -1,9 +1,10 @@
 # NexaCut AI — PixelFire Studio
 
-Native Android video editing starter, version 0.1.0. Source code, not a tested or signed APK. Build and device verification pending.
+Native Android video editing starter, version 0.2.0. Source code, not a tested or signed APK. Build and device verification pending.
 
 ## Implemented in source
-- Import one local video through Android's system file picker.
+- Import one local video or up to 20 clips through Android's system file picker.
+- Video Maker: reorder selected clips, preview the playlist and concatenate to one HD MP4 using a shared 9:16, 16:9 or 1:1 canvas. Multi-clip device export not yet verified.
 - ExoPlayer playback, trim range controls and selected segment preview.
 - Original, 9:16, 16:9 or 1:1 framing with center crop on export.
 - Remove original audio; H.264/AAC MP4 rendering via Media3 Transformer.
@@ -17,7 +18,7 @@ JDK 17, Android SDK 35 and Gradle 8.11.1. No Gradle wrapper is bundled. Run grad
 Test portrait and landscape clips, muted audio, all aspect ratios, trim duration, export and share, unsupported files, low storage, large files and interrupted exports. Export is not a foreground service; keep app open. Preview does not show crop framing.
 
 ## Roadmap (not implemented)
-1. Multiple clips, split/merge, undo/redo, saved projects and robust export lifecycle.
+1. Split, per-clip trimming, undo/redo, saved projects and robust export lifecycle.
 2. Photo/video maker, transitions, overlays, audio tracks and color filters.
 3. Shorts maker with captions, smart reframing, highlight suggestions and beat sync.
 4. AI enhancement/generative video, templates, 4K on supported hardware, billing and release signing.
