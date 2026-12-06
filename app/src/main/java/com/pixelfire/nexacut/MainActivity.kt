@@ -24,6 +24,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.C
+import androidx.media3.common.Effect
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.common.audio.SpeedChangingAudioProcessor
+import androidx.media3.effect.SpeedChangeEffect
+import androidx.media3.effect.ScaleAndRotateTransformation
+import androidx.media3.effect.RgbFilter
+import androidx.media3.effect.Brightness
+import androidx.media3.effect.Contrast
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -55,6 +65,12 @@ class MainActivity : ComponentActivity() {
     private var range by mutableStateOf(0f..1f)
     private var ratio by mutableStateOf("Original")
     private var muted by mutableStateOf(false)
+    private var rotation by mutableIntStateOf(0)
+    private var mirror by mutableStateOf(false)
+    private var filter by mutableStateOf("Original")
+    private var exposure by mutableFloatStateOf(0f)
+    private var contrast by mutableFloatStateOf(0f)
+    private var speed by mutableFloatStateOf(1f)
     private var busy by mutableStateOf(false)
     private var message by mutableStateOf("Import a video to begin.")
     private var saved by mutableStateOf<Uri?>(null)
@@ -108,6 +124,35 @@ class MainActivity : ComponentActivity() {
                     Text("Canvas", style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { (if (isMaker) listOf("9:16", "16:9", "1:1") else listOf("Original", "9:16", "16:9", "1:1")).forEach { item -> FilterChip(selected = ratio == item, onClick = { ratio = item }, enabled = !busy, label = { Text(item) }) } }
                     Text(if (isMaker) "Video Maker exports at a shared HD canvas size. Preview uses original framing." else "Canvas uses center crop on export; preview shows the original framing.", style = MaterialTheme.typography.bodySmall)
+                    Card {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Creative editing", style = MaterialTheme.typography.titleMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { rotation = (rotation + 90) % 360; saved = null }, enabled = !busy && !loading) { Text("Rotate ${rotation}°") }
+                                FilterChip(selected = mirror, onClick = { mirror = !mirror; saved = null }, enabled = !busy && !loading, label = { Text("Mirror") })
+                            }
+                            Text("Color filters")
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("Original", "Mono", "Vivid", "Soft", "Dramatic", "Negative").forEach { item ->
+                                    FilterChip(selected = filter == item, onClick = { filter = item; saved = null }, enabled = !busy && !loading, label = { Text(item) })
+                                }
+                            }
+                            Text("Brightness: ${(exposure * 100).toInt()}%")
+                            Slider(value = exposure, onValueChange = { exposure = it; saved = null }, valueRange = -0.5f..0.5f, enabled = !busy && !loading)
+                            Text("Contrast: ${(contrast * 100).toInt()}%")
+                            Slider(value = contrast, onValueChange = { contrast = it; saved = null }, valueRange = -0.5f..0.5f, enabled = !busy && !loading)
+                            if (!isMaker) {
+                                Text("Playback speed · ${speed}×")
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { item ->
+                                        FilterChip(selected = speed == item, onClick = { speed = item; player.setPlaybackSpeed(item); saved = null }, enabled = !busy && !loading, label = { Text("${item}×") })
+                                    }
+                                }
+                            }
+                            Text("Color and rotation effects apply during export. Speed can be previewed. Multi-clip speed editing is not yet available.", style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { resetCreative(); saved = null }, enabled = !busy && !loading) { Text("Reset effects") }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) { Text("Remove original audio"); Switch(checked = muted, onCheckedChange = { muted = it; player.volume = if (it) 0f else 1f }, enabled = !busy) }
                     Button(onClick = { export() }, modifier = Modifier.fillMaxWidth(), enabled = !busy && validRange()) { Text(if (busy) "Exporting…" else if (isMaker) "Merge & export MP4" else "Export MP4") }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -118,7 +163,7 @@ class MainActivity : ComponentActivity() {
                 Text("Studio roadmap", style = MaterialTheme.typography.titleMedium)
                 Text("Multi-track editor · Photo video maker · Auto captions · AI enhancement", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Planned features — not available in this build.", style = MaterialTheme.typography.labelSmall)
-                Text("PixelFire Studio • v0.2", style = MaterialTheme.typography.labelSmall)
+                Text("PixelFire Studio • v0.3", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -129,7 +174,7 @@ class MainActivity : ComponentActivity() {
             val length = withContext(Dispatchers.IO) { runCatching { MediaMetadataRetriever().let { r -> try { r.setDataSource(this@MainActivity, uri); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L } finally { r.release() } } }.getOrDefault(0L) }
             loading = false
             if (length <= 0) { message = "Cannot read this video. Try another file."; return@launch }
-            clips = listOf(uri); input = uri; duration = length; range = 0f..1f; saved = null; ratio = "Original"; muted = false; player.volume = 1f
+            resetCreative(); clips = listOf(uri); input = uri; duration = length; range = 0f..1f; saved = null; ratio = "Original"; muted = false; player.volume = 1f
             player.setMediaItem(MediaItem.fromUri(uri)); player.prepare(); player.pause(); message = "Video ready. Set the trim range and export."
         }
     }
@@ -149,7 +194,7 @@ class MainActivity : ComponentActivity() {
             }
             loading = false
             if (lengths.any { it <= 0L }) { message = "One or more videos could not be read. Choose supported videos."; return@launch }
-            clips = uris.toList(); input = uris.first(); duration = lengths.sum(); range = 0f..1f
+            resetCreative(); clips = uris.toList(); input = uris.first(); duration = lengths.sum(); range = 0f..1f
             ratio = "9:16"; saved = null; muted = false; player.volume = 1f
             preparePlaylist(); message = "Video Maker ready. Arrange clips and export."
         }
@@ -163,6 +208,43 @@ class MainActivity : ComponentActivity() {
         clips = clips.toMutableList().apply { add(to, removeAt(from)) }.toList()
         input = clips.first(); saved = null; preparePlaylist()
     }
+    private fun resetCreative() {
+        rotation = 0; mirror = false; filter = "Original"; exposure = 0f; contrast = 0f; speed = 1f
+        player.setPlaybackSpeed(1f)
+    }
+    private fun buildEffects(): Effects {
+        val video = mutableListOf<Effect>()
+        val audio = mutableListOf<AudioProcessor>()
+        if (rotation != 0 || mirror) {
+            video.add(ScaleAndRotateTransformation.Builder().setScale(if (mirror) -1f else 1f, 1f).setRotationDegrees(rotation.toFloat()).build())
+        }
+        when (filter) {
+            "Mono" -> video.add(RgbFilter.createGrayscaleFilter())
+            "Negative" -> video.add(RgbFilter.createInvertedFilter())
+            "Vivid" -> { video.add(Contrast(0.22f)); video.add(Brightness(0.04f)) }
+            "Soft" -> { video.add(Contrast(-0.18f)); video.add(Brightness(0.08f)) }
+            "Dramatic" -> { video.add(Contrast(0.35f)); video.add(Brightness(-0.07f)) }
+        }
+        if (exposure != 0f) video.add(Brightness(exposure))
+        if (contrast != 0f) video.add(Contrast(contrast))
+        if (isMaker) {
+            val (w, h) = when (ratio) { "16:9" -> 1280 to 720; "1:1" -> 720 to 720; else -> 720 to 1280 }
+            video.add(Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP))
+        } else {
+            val ar = when (ratio) { "9:16" -> 9f / 16f; "16:9" -> 16f / 9f; "1:1" -> 1f; else -> null }
+            if (ar != null) video.add(Presentation.createForAspectRatio(ar, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP))
+            if (speed != 1f) {
+                val rate = speed
+                val provider = object : SpeedProvider {
+                    override fun getSpeed(timeUs: Long): Float = rate
+                    override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+                }
+                video.add(SpeedChangeEffect(provider))
+                if (!muted) audio.add(SpeedChangingAudioProcessor(provider))
+            }
+        }
+        return Effects(audio, video)
+    }
     private fun startMs() = (range.start.toDouble() * duration).toLong().coerceIn(0L, duration)
     private fun endMs() = (range.endInclusive.toDouble() * duration).toLong().coerceIn(0L, duration)
     private fun validRange() = !loading && input != null && (isMaker || endMs() > startMs())
@@ -174,14 +256,8 @@ class MainActivity : ComponentActivity() {
         player.pause(); busy = true; saved = null; message = "Rendering video on device. Keep the app open."
         val file = File(cacheDir, "nexacut_${System.currentTimeMillis()}.mp4"); temp = file
         try {
-            val ar = when (ratio) { "9:16" -> 9f/16f; "16:9" -> 16f/9f; "1:1" -> 1f; else -> null }
-            val effects = if (ar == null) Effects(emptyList(), emptyList()) else Effects(emptyList(), listOf(Presentation.createForAspectRatio(ar, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)))
-            val mergeEffects = if (isMaker) {
-                val (w, h) = when (ratio) { "16:9" -> 1280 to 720; "1:1" -> 720 to 720; else -> 720 to 1280 }
-                Effects(emptyList(), listOf(Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)))
-            } else effects
             val editedItems = (if (isMaker) clips.map { MediaItem.fromUri(it) } else listOf(selectedItem())).map { item ->
-                EditedMediaItem.Builder(item).setRemoveAudio(muted).setEffects(mergeEffects).build()
+                EditedMediaItem.Builder(item).setRemoveAudio(muted).setEffects(buildEffects()).build()
             }
             transformer = Transformer.Builder(this).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: ExportComposition, exportResult: ExportResult) { transformer = null; publish(file) }
