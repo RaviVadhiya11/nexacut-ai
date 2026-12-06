@@ -1,5 +1,6 @@
 package com.pixelfire.nexacut
 
+import android.graphics.BitmapFactory
 import android.content.ContentValues
 import android.content.Intent
 import android.media.MediaMetadataRetriever
@@ -60,7 +61,11 @@ class MainActivity : ComponentActivity() {
     private var temp: File? = null
     private var input by mutableStateOf<Uri?>(null)
     private var clips by mutableStateOf<List<Uri>>(emptyList())
-    private val isMaker: Boolean get() = clips.size > 1
+    private var photoMode by mutableStateOf(false)
+    private var photoSeconds by mutableIntStateOf(3)
+    private var imageMimeTypes = emptyMap<Uri, String>()
+    private var quality by mutableIntStateOf(720)
+    private val isMaker: Boolean get() = photoMode || clips.size > 1
     private var duration by mutableLongStateOf(0L)
     private var range by mutableStateOf(0f..1f)
     private var ratio by mutableStateOf("Original")
@@ -92,6 +97,9 @@ class MainActivity : ComponentActivity() {
                 if (uris.size == 1) load(uris.first()) else loadClips(uris.take(20))
             }
         }
+        val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty() && !busy && !loading) loadPhotos(uris.take(20))
+        }
         Scaffold(topBar = { TopAppBar(title = { Column { Text("NexaCut AI"); Text("PROFESSIONAL VIDEO STUDIO", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) } }) }) { pad ->
             Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Card { Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF35276E), Color(0xFF182A43)))).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -99,13 +107,24 @@ class MainActivity : ComponentActivity() {
                     Text("Video editor · Shorts · Reels", color = Color(0xFFE0D9FF))
                     Button(onClick = { picker.launch(arrayOf("video/*")) }, enabled = !busy && !loading) { Text(if (input == null) "+ Import video" else "Replace video") }
                     OutlinedButton(onClick = { multiPicker.launch(arrayOf("video/*")) }, enabled = !busy && !loading) { Text("+ Video Maker · Multiple clips") }
+                    OutlinedButton(onClick = { photoPicker.launch(arrayOf("image/*")) }, enabled = !busy && !loading) { Text("+ Photo to Video Maker") }
                 } }
                 if (input != null) {
                     AndroidView(factory = { ctx -> PlayerView(ctx).apply { player = this@MainActivity.player; useController = true } }, modifier = Modifier.fillMaxWidth().height(240.dp))
                     if (isMaker) {
                         Card { Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Video Maker · ${clips.size} clips", style = MaterialTheme.typography.titleMedium)
-                            Text("Arrange clips in the order you want. Export joins them into one video.", style = MaterialTheme.typography.bodySmall)
+                            Text(if (photoMode) "Photo Maker · ${clips.size} photos" else "Video Maker · ${clips.size} clips", style = MaterialTheme.typography.titleMedium)
+                            Text(if (photoMode) "Arrange photos to create a silent slideshow." else "Arrange clips in the order you want. Export joins them into one video.", style = MaterialTheme.typography.bodySmall)
+                            if (photoMode) {
+                                Text("Duration per photo · ${photoSeconds}s · total ${clips.size * photoSeconds}s")
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(2, 3, 5, 8, 10).forEach { seconds ->
+                                        FilterChip(selected = photoSeconds == seconds, onClick = {
+                                            photoSeconds = seconds; duration = clips.size * seconds * 1000L; saved = null; preparePlaylist()
+                                        }, enabled = !busy && !loading, label = { Text("${seconds}s") })
+                                    }
+                                }
+                            }
                             clips.forEachIndexed { index, uri ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text("${index + 1}. " + (uri.lastPathSegment?.substringAfterLast('/') ?: "Video"), Modifier.weight(1f), maxLines = 1)
@@ -113,7 +132,7 @@ class MainActivity : ComponentActivity() {
                                     TextButton(onClick = { moveClip(index, index + 1) }, enabled = !busy && index < clips.lastIndex) { Text("↓") }
                                 }
                             }
-                            OutlinedButton(onClick = { preview() }, enabled = !busy) { Text("Preview all clips") }
+                            OutlinedButton(onClick = { preview() }, enabled = !busy) { Text(if (photoMode) "Preview slideshow" else "Preview all clips") }
                         } }
                     } else Card { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Trim timeline", style = MaterialTheme.typography.titleMedium)
@@ -122,8 +141,26 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(onClick = { preview() }, enabled = !busy && validRange()) { Text("Preview selection") }
                     } }
                     Text("Canvas", style = MaterialTheme.typography.titleMedium)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { (if (isMaker) listOf("9:16", "16:9", "1:1") else listOf("Original", "9:16", "16:9", "1:1")).forEach { item -> FilterChip(selected = ratio == item, onClick = { ratio = item }, enabled = !busy, label = { Text(item) }) } }
-                    Text(if (isMaker) "Video Maker exports at a shared HD canvas size. Preview uses original framing." else "Canvas uses center crop on export; preview shows the original framing.", style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { (if (isMaker) listOf("9:16", "16:9", "1:1") else listOf("Original", "9:16", "16:9", "1:1")).forEach { item -> FilterChip(selected = ratio == item, onClick = { ratio = item; saved = null }, enabled = !busy && !loading, label = { Text(item) }) } }
+                    Text("Canvas uses center crop on export; preview shows the original framing.", style = MaterialTheme.typography.bodySmall)
+                    Card {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Export quality", style = MaterialTheme.typography.titleMedium)
+                            if (ratio == "Original") {
+                                Text("Original resolution (subject to rotation and device encoding). Select a canvas ratio to choose a fixed output size.", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(480, 720, 1080, 1440, 2160).forEach { q ->
+                                        FilterChip(selected = quality == q, onClick = { quality = q; saved = null }, enabled = !busy && !loading,
+                                            label = { Text(if (q == 2160) "4K" else "${q}p") })
+                                    }
+                                }
+                                val (w, h) = canvasSize()
+                                Text("${w} × ${h} · H.264 MP4")
+                                Text("Higher resolutions depend on your phone's encoder and memory. Exporting at a higher size does not add original detail.", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                     Card {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("Creative editing", style = MaterialTheme.typography.titleMedium)
@@ -153,17 +190,17 @@ class MainActivity : ComponentActivity() {
                             TextButton(onClick = { resetCreative(); saved = null }, enabled = !busy && !loading) { Text("Reset effects") }
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) { Text("Remove original audio"); Switch(checked = muted, onCheckedChange = { muted = it; player.volume = if (it) 0f else 1f }, enabled = !busy) }
-                    Button(onClick = { export() }, modifier = Modifier.fillMaxWidth(), enabled = !busy && validRange()) { Text(if (busy) "Exporting…" else if (isMaker) "Merge & export MP4" else "Export MP4") }
+                    if (!photoMode) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) { Text("Remove original audio"); Switch(checked = muted, onCheckedChange = { muted = it; player.volume = if (it) 0f else 1f }, enabled = !busy) }
+                    Button(onClick = { export() }, modifier = Modifier.fillMaxWidth(), enabled = !busy && validRange()) { Text(if (busy) "Exporting…" else if (photoMode) "Create slideshow MP4" else if (isMaker) "Merge & export MP4" else "Export MP4") }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
                 Text(message, style = MaterialTheme.typography.bodyMedium)
                 saved?.let { uri -> OutlinedButton(onClick = { val i = Intent(Intent.ACTION_SEND).apply { type = "video/mp4"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }; startActivity(Intent.createChooser(i, "Share video")) }) { Text("Share exported video") } }
                 HorizontalDivider()
                 Text("Studio roadmap", style = MaterialTheme.typography.titleMedium)
-                Text("Multi-track editor · Photo video maker · Auto captions · AI enhancement", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Multi-track editor · Music studio · Auto captions · AI enhancement", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Planned features — not available in this build.", style = MaterialTheme.typography.labelSmall)
-                Text("PixelFire Studio • v0.3", style = MaterialTheme.typography.labelSmall)
+                Text("PixelFire Studio • v0.4", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -174,7 +211,7 @@ class MainActivity : ComponentActivity() {
             val length = withContext(Dispatchers.IO) { runCatching { MediaMetadataRetriever().let { r -> try { r.setDataSource(this@MainActivity, uri); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L } finally { r.release() } } }.getOrDefault(0L) }
             loading = false
             if (length <= 0) { message = "Cannot read this video. Try another file."; return@launch }
-            resetCreative(); clips = listOf(uri); input = uri; duration = length; range = 0f..1f; saved = null; ratio = "Original"; muted = false; player.volume = 1f
+            resetCreative(); photoMode = false; imageMimeTypes = emptyMap(); clips = listOf(uri); input = uri; duration = length; range = 0f..1f; saved = null; ratio = "Original"; muted = false; player.volume = 1f
             player.setMediaItem(MediaItem.fromUri(uri)); player.prepare(); player.pause(); message = "Video ready. Set the trim range and export."
         }
     }
@@ -194,13 +231,34 @@ class MainActivity : ComponentActivity() {
             }
             loading = false
             if (lengths.any { it <= 0L }) { message = "One or more videos could not be read. Choose supported videos."; return@launch }
-            resetCreative(); clips = uris.toList(); input = uris.first(); duration = lengths.sum(); range = 0f..1f
+            resetCreative(); photoMode = false; imageMimeTypes = emptyMap(); clips = uris.toList(); input = uris.first(); duration = lengths.sum(); range = 0f..1f
             ratio = "9:16"; saved = null; muted = false; player.volume = 1f
             preparePlaylist(); message = "Video Maker ready. Arrange clips and export."
         }
     }
+    private fun loadPhotos(uris: List<Uri>) {
+        loading = true; message = "Checking selected photos…"
+        lifecycleScope.launch {
+            val types = withContext(Dispatchers.IO) {
+                uris.map { uri -> runCatching {
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                    if (options.outWidth > 0 && options.outHeight > 0 && options.outMimeType in listOf("image/jpeg", "image/png", "image/webp")) options.outMimeType else null
+                }.getOrNull() }
+            }
+            loading = false
+            if (types.any { it == null }) { message = "Choose readable JPEG, PNG or WebP photos."; return@launch }
+            resetCreative(); photoMode = true; photoSeconds = 3; imageMimeTypes = uris.zip(types.map { requireNotNull(it) }).toMap()
+            clips = uris.toList(); input = uris.first(); duration = clips.size * photoSeconds * 1000L
+            ratio = "9:16"; range = 0f..1f; muted = true; player.volume = 0f; saved = null
+            preparePlaylist(); message = "Photo Maker ready. Arrange photos and create your video."
+        }
+    }
+    private fun clipItem(uri: Uri): MediaItem = if (photoMode) {
+        MediaItem.Builder().setUri(uri).setMimeType(imageMimeTypes[uri]).setImageDurationMs(photoSeconds * 1000L).build()
+    } else MediaItem.fromUri(uri)
     private fun preparePlaylist() {
-        player.setMediaItems(clips.map { MediaItem.fromUri(it) })
+        player.setMediaItems(clips.map { clipItem(it) })
         player.prepare(); player.pause()
     }
     private fun moveClip(from: Int, to: Int) {
@@ -211,6 +269,11 @@ class MainActivity : ComponentActivity() {
     private fun resetCreative() {
         rotation = 0; mirror = false; filter = "Original"; exposure = 0f; contrast = 0f; speed = 1f
         player.setPlaybackSpeed(1f)
+    }
+    private fun canvasSize(): Pair<Int, Int> {
+        val short = quality
+        val long = ((short * 16.0 / 9.0 / 2.0).toInt()) * 2
+        return when (ratio) { "16:9" -> long to short; "1:1" -> short to short; else -> short to long }
     }
     private fun buildEffects(): Effects {
         val video = mutableListOf<Effect>()
@@ -227,12 +290,11 @@ class MainActivity : ComponentActivity() {
         }
         if (exposure != 0f) video.add(Brightness(exposure))
         if (contrast != 0f) video.add(Contrast(contrast))
-        if (isMaker) {
-            val (w, h) = when (ratio) { "16:9" -> 1280 to 720; "1:1" -> 720 to 720; else -> 720 to 1280 }
+        if (ratio != "Original") {
+            val (w, h) = canvasSize()
             video.add(Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP))
-        } else {
-            val ar = when (ratio) { "9:16" -> 9f / 16f; "16:9" -> 16f / 9f; "1:1" -> 1f; else -> null }
-            if (ar != null) video.add(Presentation.createForAspectRatio(ar, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP))
+        }
+        if (!isMaker) {
             if (speed != 1f) {
                 val rate = speed
                 val provider = object : SpeedProvider {
@@ -256,8 +318,10 @@ class MainActivity : ComponentActivity() {
         player.pause(); busy = true; saved = null; message = "Rendering video on device. Keep the app open."
         val file = File(cacheDir, "nexacut_${System.currentTimeMillis()}.mp4"); temp = file
         try {
-            val editedItems = (if (isMaker) clips.map { MediaItem.fromUri(it) } else listOf(selectedItem())).map { item ->
-                EditedMediaItem.Builder(item).setRemoveAudio(muted).setEffects(buildEffects()).build()
+            val editedItems = (if (isMaker) clips.map { clipItem(it) } else listOf(selectedItem())).map { item ->
+                val builder = EditedMediaItem.Builder(item).setRemoveAudio(muted).setEffects(buildEffects())
+                if (photoMode) builder.setDurationUs(photoSeconds * 1_000_000L).setFrameRate(30)
+                builder.build()
             }
             transformer = Transformer.Builder(this).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: ExportComposition, exportResult: ExportResult) { transformer = null; publish(file) }
